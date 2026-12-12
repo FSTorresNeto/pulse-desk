@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Plus,
   Trash2,
@@ -19,27 +19,19 @@ import {
   Calendar,
 } from "lucide-react";
 import "./App.css";
-
-type Category = "Trabalho" | "Projeto IA" | "Pessoal" | "Estudos";
-type Priority = "Alta" | "Média" | "Baixa";
-
-interface Task {
-  id: string;
-  text: string;
-  time: string;
-  completed: boolean;
-  category: Category;
-  priority: Priority;
-}
-
-interface Note {
-  id: string;
-  title: string;
-  content: string;
-  category: Category;
-  pinned: boolean;
-  updatedAt: string;
-}
+import { Toast, type ToastState } from "./components/Toast";
+import { usePomodoro, type PomodoroMode } from "./hooks/usePomodoro";
+import { readStoredJson, writeStoredJson } from "./storage";
+import {
+  taskSchema,
+  noteSchema,
+  workspaceSchema,
+  type Category,
+  type Note,
+  type Priority,
+  type Task,
+} from "./types";
+import { z } from "zod";
 
 const DEFAULT_NOTES: Note[] = [
   {
@@ -58,13 +50,15 @@ const DEFAULT_NOTES: Note[] = [
 
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>(() => {
-    const saved = localStorage.getItem("pulsedesk_tasks_v3");
-    return saved ? JSON.parse(saved) : [];
+    return readStoredJson("pulsedesk_tasks_v3", [], z.array(taskSchema));
   });
 
   const [notes, setNotes] = useState<Note[]>(() => {
-    const saved = localStorage.getItem("pulsedesk_notes_v3");
-    return saved ? JSON.parse(saved) : DEFAULT_NOTES;
+    return readStoredJson(
+      "pulsedesk_notes_v3",
+      DEFAULT_NOTES,
+      z.array(noteSchema),
+    );
   });
 
   const [activeNoteId, setActiveNoteId] = useState<string>(
@@ -78,52 +72,35 @@ export default function App() {
   const [newCategory, setNewCategory] = useState<Category>("Trabalho");
   const [newPriority, setNewPriority] = useState<Priority>("Média");
 
-  const [pomodoroMode, setPomodoroMode] = useState<"focus" | "short" | "long">(
-    "focus",
-  );
-  const [secondsLeft, setSecondsLeft] = useState(25 * 60);
-  const [isRunning, setIsRunning] = useState(false);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [sessionsCompleted, setSessionsCompleted] = useState(0);
+  const [toast, setToast] = useState<ToastState>(null);
+  const {
+    mode: pomodoroMode,
+    formattedTime,
+    isRunning,
+    sessionsCompleted,
+    setIsRunning,
+    switchMode,
+    reset,
+  } = usePomodoro();
 
   useEffect(() => {
-    localStorage.setItem("pulsedesk_tasks_v3", JSON.stringify(tasks));
+    if (!writeStoredJson("pulsedesk_tasks_v3", tasks)) {
+      setToast({ message: "Não foi possível salvar as tarefas.", tone: "error" });
+    }
   }, [tasks]);
 
   useEffect(() => {
-    localStorage.setItem("pulsedesk_notes_v3", JSON.stringify(notes));
+    if (!writeStoredJson("pulsedesk_notes_v3", notes)) {
+      setToast({ message: "Não foi possível salvar as notas.", tone: "error" });
+    }
   }, [notes]);
 
   useEffect(() => {
-    if (!isRunning) return;
-    const interval = setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setIsRunning(false);
-          if (pomodoroMode === "focus") setSessionsCompleted((s) => s + 1);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [isRunning, pomodoroMode]);
-
-  const switchPomodoroMode = (mode: "focus" | "short" | "long") => {
-    setIsRunning(false);
-    setPomodoroMode(mode);
-    if (mode === "focus") setSecondsLeft(25 * 60);
-    if (mode === "short") setSecondsLeft(5 * 60);
-    if (mode === "long") setSecondsLeft(15 * 60);
-  };
-
-  const formatTime = (secs: number) => {
-    const m = Math.floor(secs / 60)
-      .toString()
-      .padStart(2, "0");
-    const s = (secs % 60).toString().padStart(2, "0");
-    return `${m}:${s}`;
-  };
+    if (!toast) return;
+    const timeout = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [toast]);
 
   const addTask = (e: React.FormEvent) => {
     e.preventDefault();
@@ -214,6 +191,10 @@ export default function App() {
     a.download = `pulsedesk-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    setToast({
+      message: "Backup JSON exportado com sucesso.",
+      tone: "success",
+    });
   };
 
   const importWorkspace = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -222,15 +203,34 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const parsed = JSON.parse(event.target?.result as string);
-        if (Array.isArray(parsed.tasks)) setTasks(parsed.tasks);
-        if (Array.isArray(parsed.notes)) {
-          setNotes(parsed.notes);
-          setActiveNoteId(parsed.notes[0]?.id || "");
+        const parsed = workspaceSchema.parse(
+          JSON.parse(event.target?.result as string),
+        );
+        if (
+          !window.confirm(
+            `Importar ${parsed.tasks.length} tarefas e ${parsed.notes.length} notas? Os dados atuais serão substituídos.`,
+          )
+        ) {
+          e.target.value = "";
+          return;
         }
-      } catch {
-        alert("Arquivo JSON inválido.");
+        setTasks(parsed.tasks);
+        setNotes(parsed.notes);
+        setActiveNoteId(parsed.notes[0]?.id || "");
+        setToast({
+          message: "Workspace importado com sucesso.",
+          tone: "success",
+        });
+      } catch (error) {
+        setToast({
+          message:
+            error instanceof z.ZodError
+              ? "O arquivo possui dados inválidos."
+              : "Arquivo JSON inválido.",
+          tone: "error",
+        });
       }
+      e.target.value = "";
     };
     reader.readAsText(file);
   };
@@ -272,7 +272,8 @@ export default function App() {
   };
 
   return (
-    <div className="flex flex-col h-screen bg-[#090d16] text-slate-200 font-sans select-none">
+    <div className="flex flex-col h-screen bg-[#090d16] text-slate-200 font-sans">
+      <Toast toast={toast} />
       {/* HEADER GLOBAL */}
       <header className="flex justify-between items-center px-5 py-3 bg-slate-900 border-b border-slate-800">
         <div className="flex items-center gap-2.5">
@@ -294,6 +295,7 @@ export default function App() {
           <button
             onClick={exportWorkspace}
             title="Exportar tarefas e notas em JSON"
+            aria-label="Exportar tarefas e notas em JSON"
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" /> Exportar JSON
@@ -308,6 +310,7 @@ export default function App() {
               accept=".json"
               onChange={importWorkspace}
               className="hidden"
+              aria-label="Selecionar arquivo de backup JSON"
             />
           </label>
         </div>
@@ -329,8 +332,9 @@ export default function App() {
                   <button
                     key={m.id}
                     onClick={() =>
-                      switchPomodoroMode(m.id as "focus" | "short" | "long")
+                      switchMode(m.id as PomodoroMode)
                     }
+                    aria-pressed={pomodoroMode === m.id}
                     className={`px-2 py-1 rounded-md text-xs transition cursor-pointer ${
                       pomodoroMode === m.id
                         ? "bg-sky-600 text-white font-medium"
@@ -354,7 +358,7 @@ export default function App() {
                     isRunning ? "text-emerald-400" : "text-slate-50"
                   }`}
                 >
-                  {formatTime(secondsLeft)}
+                  {formattedTime}
                 </div>
                 <div className="text-xs text-sky-400 mt-1.5 max-w-55 truncate">
                   {activeTask
@@ -383,7 +387,9 @@ export default function App() {
                   )}
                 </button>
                 <button
-                  onClick={() => switchPomodoroMode(pomodoroMode)}
+                  onClick={reset}
+                  aria-label="Reiniciar timer"
+                  title="Reiniciar timer"
                   className="p-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
@@ -475,6 +481,8 @@ export default function App() {
                 />
                 <button
                   type="submit"
+                  aria-label="Adicionar tarefa"
+                  title="Adicionar tarefa"
                   className="px-3 py-2 rounded-md bg-sky-600 hover:bg-sky-500 text-white transition cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
@@ -531,12 +539,16 @@ export default function App() {
                         setActiveTaskId(task.id);
                         setIsRunning(true);
                       }}
+                      aria-label={`Focar na tarefa ${task.text}`}
+                      title="Focar nesta tarefa"
                       className="p-1 text-sky-400 hover:text-sky-300 cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5" />
                     </button>
                     <button
                       onClick={() => deleteTask(task.id)}
+                      aria-label={`Excluir tarefa ${task.text}`}
+                      title="Excluir tarefa"
                       className="p-1 text-red-400 hover:text-red-300 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -557,6 +569,7 @@ export default function App() {
             </span>
             <button
               onClick={createNote}
+              aria-label="Criar nova nota"
               className="flex items-center gap-1 px-2 py-1 rounded-md bg-purple-700 hover:bg-purple-600 text-white text-xs transition cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" /> Nova
@@ -619,6 +632,7 @@ export default function App() {
                   value={activeNote.title}
                   onChange={(e) => updateActiveNote({ title: e.target.value })}
                   placeholder="Título da nota..."
+                  aria-label="Título da nota"
                   className="flex-1 bg-transparent text-slate-50 text-lg font-bold outline-none"
                 />
 
@@ -627,6 +641,7 @@ export default function App() {
                   onChange={(e) =>
                     updateActiveNote({ category: e.target.value as Category })
                   }
+                  aria-label="Categoria da nota"
                   className="px-2 py-1 rounded-md border border-slate-700 bg-slate-800 text-gray-950 text-xs outline-none"
                 >
                   <option value="Trabalho">Trabalho</option>
@@ -640,6 +655,8 @@ export default function App() {
                     updateActiveNote({ pinned: !activeNote.pinned })
                   }
                   title="Fixar nota no topo"
+                  aria-label={activeNote.pinned ? "Desfixar nota" : "Fixar nota no topo"}
+                  aria-pressed={activeNote.pinned}
                   className={`p-1.5 rounded-md border transition cursor-pointer ${
                     activeNote.pinned
                       ? "bg-amber-950 border-amber-700 text-amber-400"
@@ -652,6 +669,7 @@ export default function App() {
                 <button
                   onClick={() => deleteNote(activeNote.id)}
                   title="Excluir nota"
+                  aria-label="Excluir nota"
                   className="p-1.5 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 text-red-400 transition cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -662,6 +680,7 @@ export default function App() {
                 value={activeNote.content}
                 onChange={(e) => updateActiveNote({ content: e.target.value })}
                 placeholder="Escreva suas anotações, comandos do terminal, ideias de arquitetura ou rascunhos..."
+                aria-label="Conteúdo da nota"
                 className="flex-1 w-full bg-transparent text-slate-300 resize-none outline-none font-mono text-sm leading-relaxed select-text"
               />
 

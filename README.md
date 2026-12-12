@@ -2,6 +2,10 @@
 
 Aplicativo desktop leve de planejamento diário, foco (Pomodoro) e anotações rápidas construído com **Tauri + React + TypeScript**.
 
+## Documentação
+
+- [Arquitetura da aplicação](ARCHITECTURE.md)
+
 ## Como rodar no Linux
 
 1. Instale as dependências de sistema do Tauri (caso ainda não tenha):
@@ -18,4 +22,12 @@ npm run tauri dev
 3. Para gerar o executável nativo (`.deb` / `.AppImage`):
 ```bash
 npm run tauri build
+```
+
+## Desenvolvimento
+
+```bash
+npm run check
+npm run test
+npm run build
 ```
